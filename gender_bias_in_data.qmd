@@ -1,0 +1,433 @@
+---
+title: "Gender, Safety Features, and Injury Severity: An Analysis of Vehicle Crash Outcomes Using FARS 2021 Data"
+author: "Anjelica Martinez"
+format: pdf
+editor: visual
+---
+
+```{r}
+#| message: false
+#| warning: false
+library(tidyverse)
+library(here)
+library(janitor)
+library(alr4, quietly = T)
+library(dagitty)
+library(emmeans)
+
+options(scipen=999)
+
+df <- read_csv(here("project", "data", "fars_drivers.csv"))
+```
+
+## Introduction
+
+For decades the automobile industry has used gender biased data during regulatory crash tests and when designing vehicle safety mechanisms. In fact, the most commonly used crash test dummy is the “mid-sized male dummy” which only represents the height and weight measurements of the average American male ([Bose et al., 2011](https://pmc.ncbi.nlm.nih.gov/articles/PMC3222446/); [Sato et al., 2020](https://link.springer.com/chapter/10.1007/978-3-030-20216-3_56)). Vehicle manufacturers seem to believe that vehicle safety mechanisms that are designed to protect male occupants can also protect female occupants. This assumption is deeply flawed; numerous studies show that female occupants have a higher rate of injury caused by safety mechanisms that are meant to protect them.
+
+The current literature regarding this issue mainly comes from Swedish researcher Astrid Linder and her [research](https://doi.org/10.1080/03080188.2019.1603870) primarily focuses on vehicle safety laws and regulations that impact the European Union. There is currently insufficient research being conducted with this same level of focus here in the United States. For this reason, I believe there needs to be a study conducted reflecting the American population. My hope is that this research will help push the creation of vehicles that are safe for all occupants.
+
+My **research question** is therefore, is there a gender disparity when it comes to the design of safety features in automobiles. I **hypothesize** that females have a higher rate of injury due to the safety measures not being adequately constructed to accommodate an average female’s measurements.
+
+------------------------------------------------------------------------
+
+## Data
+
+The data I am using for this project is from the [FARS (Fatality Analysis Reporting System)](https://www.nhtsa.gov/crash-data-systems/fatality-analysis-reporting-system). It contains 38,000 crash records per year and thousands of individual driver records. For this project I will be primarily focusing on the most complete and up-to-date set from 2021.
+
+The data comes from a nationwide census maintained by the [National Highway Traffic Safety Administration (NHTSA)](https://www.nhtsa.gov/) where it is compiled by NHTSA’s National Center for Statistics and Analysis (NCSA). Each U.S state and territory has a FARS analyst who collects and verifies the data locally who then submits the standardized case files to the NHTSA.
+
+The information comes from multiple official documents for every crash including but not limited to: Police Accident Reports (PARs), Death Certificates, Medical Examiner Reports, Vehicle Registration and VIN Data, Driver License Records, and Hospital/EMS records, to name a few.
+
+------------------------------------------------------------------------
+
+## Causal Framework (DAG Explanation)
+
+This DAG figure illustrates the hypothesized causal relationships between gender, safety behavior, vehicle characteristics, and injury outcomes. Gender is modeled as the primary exposure, influencing injury severity both directly and indirectly through safety-related mediators such as seatbelt use and airbag deployment. Age and vehicle type are included as contextual variables that can affect both behavior and crash outcomes.
+
+For example, older drivers are generally more likely to use seatbelts and drive larger or safer vehicles, which can reduce injury risk. Seatbelt use also increases the likelihood of airbag deployment, which in turn reduces injury severity. By controlling for age and vehicle type in the models, the analysis isolates the portion of injury differences attributable to gender-related behavioral and mechanical factors.
+
+```{r}
+library(dagitty)
+library(ggplot2)
+
+gender_dag <- dagitty("
+dag {
+  age [pos=\"3,1\"]
+  gender [pos=\"1,2\"]
+  seatbelt_use [pos=\"2,2\"]
+  airbag_deployment [pos=\"3,2\"]
+  vehicle_type [pos=\"2,1.5\"]
+  injury_severity [pos=\"4,2\"]
+
+  age -> injury_severity
+  age -> vehicle_type
+  airbag_deployment -> injury_severity
+  gender -> airbag_deployment
+  gender -> injury_severity
+  gender -> seatbelt_use
+  gender -> vehicle_type
+  seatbelt_use -> airbag_deployment
+  seatbelt_use -> injury_severity
+  vehicle_type -> injury_severity
+}
+")
+
+plot(gender_dag)
+```
+
+------------------------------------------------------------------------
+
+## Descriptive Statistics
+
+For this analysis, I filtered the data to drivers only, leaving out passengers and anyone who wasn’t behind the wheel. I also narrowed it down to standard vehicles (cars, trucks, SUVs, and vans), so no ATVs or off-road vehicles were included. Finally, I focused on male and female drivers only. After applying these filters, the dataset went from 52,813 total occupants to 46,084 drivers, giving me a cleaner sample that better represents everyday roadway crashes.
+
+```{r}
+nrow(df)
+
+df_clean <- df |> 
+  filter(
+    restraint_used != "Unknown",
+    air_bag != "Unknown",
+    !is.na(gender),
+    body_type != "Other/Unknown"
+  )
+
+df_clean <- df_clean |>
+  mutate(
+    gender = factor(gender, levels = c("Female", "Male")),
+    restraint_used = factor(restraint_used, levels = c("Not Used", "Used")),
+    air_bag = factor(air_bag, levels = c("Deployed", "Not Deployed"))
+  )
+
+nrow(df_clean)
+```
+
+------------------------------------------------------------------------
+
+### Demographics
+
+#### Age
+
+The average age of drivers was about 43 years old (SD = 18.3), with ages ranging from 12 to 99 years old. This makes sense given that the dataset now focuses on traditional road vehicles rather than ATVs or off-road units, which often involve younger occupants. The age range still captures a wide mix of drivers and passengers, but the average age reflects a primarily adult population typical of everyday traffic crashes.
+
+```{r}
+df_clean |>
+  summarize(
+    n = n(),
+    mean_age = mean(age, na.rm = TRUE),
+    sd_age = sd(age, na.rm = TRUE),
+    min_age = min(age, na.rm = TRUE),
+    max_age = max(age, na.rm = TRUE)
+  )
+```
+
+#### Gender
+
+Approximately 71% of drivers were male and 29% were female. This lines up with national crash data trends showing that men are typically over represented as drivers involved in crashes, likely due to spending more time on the road and driving more miles overall ([Insurance Institute for Highway Safety \[IIHS\], 2023](https://www.iihs.org/research-areas/fatality-statistics/detail/males-and-females)). Even so, the female driver sample is still large enough to make solid comparisons between genders in injury outcomes.
+
+```{r}
+df_clean |>
+  tabyl(gender)
+
+```
+
+------------------------------------------------------------------------
+
+### Safety Equipment Use
+
+#### Seatbelt Use
+
+Most drivers in the dataset were wearing seatbelts at the time of the crash, about 74%, while roughly 26% were unrestrained. That’s a pretty big gap, but it also shows that a significant number of people still don’t buckle up.
+
+```{r}
+df_clean |> 
+  tabyl(restraint_used)
+
+```
+
+#### Airbag Deployment
+
+As for airbags, they deployed in about 55% of crashes and did not deploy in around 45%. This makes sense since airbags are designed to activate mainly in more severe collisions, while seatbelts provide protection across nearly all crash types.
+
+```{r}
+df_clean |> 
+  tabyl(air_bag)
+```
+
+### Vehicle Type
+
+The majority of drivers were in passenger cars (about 44%), followed by SUVs and crossovers at roughly 22% and pickup or light trucks at 20%. Medium and heavy trucks made up around 10%, while vans and minivans accounted for about 4%. This breakdown shows that most crashes involved typical passenger vehicles.
+
+```{r}
+df_clean |> 
+  tabyl(body_type)
+```
+
+### Injury Severity
+
+Injury outcomes ranged from minor to fatal, with fatal injuries making up the largest portion at about 39% of all cases. No injury outcomes were the next most common (32%), followed by minor (11%), serious (9%), and possible injuries (8%). Only a small number of records (less than 1%) were missing injury severity data.
+
+```{r}
+df_clean |> 
+  tabyl(injury_severity_fac)
+```
+
+------------------------------------------------------------------------
+
+## Cross tabulations
+
+#### Seatbelt Use Differences by Gender
+
+When comparing seatbelt use by gender, female drivers were more likely to be restrained than male drivers. About 79% of females used seatbelts compared to 72% of males, while 28% of male drivers were unrestrained versus 21% of females. This pattern is consistent with national research showing that women generally have higher seatbelt compliance rates than men, which can partly explain differences in injury outcomes between genders ([Insurance Institute for Highway Safety \[IIHS\], 2023](https://www.iihs.org/topics/fatality-statistics/detail/males-and-females))
+
+```{r}
+df_clean |> 
+  tabyl(gender, restraint_used) |> 
+  adorn_percentages("row") |> 
+  adorn_totals("row") |>
+  adorn_title("combined")
+```
+
+#### Injury Severity Differences By Gender
+
+When looking at injury severity by gender, female drivers had slightly lower fatality rates (38%) compared to male drivers (40%). However, women showed higher proportions of minor and possible injuries, while men had more “no injury” outcomes overall.
+
+```{r}
+df_clean |> 
+  tabyl(gender, injury_severity_fac) |> 
+  adorn_percentages("row") |> 
+  adorn_totals("row") |> 
+  adorn_title("combined")
+```
+
+------------------------------------------------------------------------
+
+## Model Fitting / Hypothesis Testing
+
+```{r}
+df_clean <- df |> 
+  filter(
+    restraint_used != "Unknown",
+    air_bag != "Unknown",
+    !is.na(gender),
+    body_type != "Other/Unknown"
+  )
+
+df_clean <- df_clean |>
+  mutate(
+    gender = factor(gender, levels = c("Female", "Male")),
+    restraint_used = factor(restraint_used, levels = c("Not Used", "Used")),
+    air_bag = factor(air_bag, levels = c("Deployed", "Not Deployed"))
+  )
+```
+
+### Model 1: Baseline Gender Differences in Injury Severity
+
+This simple linear regression tested whether gender alone predicts injury severity. On average, male drivers had slightly lower injury severity scores than females (b = −0.07, 95% CI \[−0.11, −0.04\], p \< .001). The intercept (2.20) represents the mean injury severity for female drivers, while the negative coefficient for males indicates a small but statistically significant difference. However, the effect size is extremely small (R² = 0.00036), meaning gender alone explains almost none of the variation in injury severity. This suggests that other factors like restraint use (airbag deployment, or vehicle type) likely play a much larger role in determining crash outcomes.
+
+```{r}
+
+injury_gender_mdl <- lm(injury_severity ~ gender, df_clean)
+
+injury_gender_mdl
+summary(injury_gender_mdl)
+confint(injury_gender_mdl)
+```
+
+### Model 2: Controlling for Restraint Use and Airbag Deployment
+
+This multiple regression model examined whether gender differences in injury severity remained after accounting for seatbelt use and airbag deployment. On average, male drivers had slightly lower injury severity than females (b = −0.05, 95% CI \[−0.07, −0.02\], p = .001), but the effect was very small. Both seatbelt use (b = −1.55, p \< .001) and airbag non-deployment (b = −1.40, p \< .001) were highly significant predictors, with restraint use showing the strongest protective effect. The model explained 36% of the variance in injury severity (R² = .36), a large increase compared to the gender-only model (R² = .0004). After adjusting for these key safety factors, the small gender difference that remained is likely due to behavioral or situational differences rather than biological ones.
+
+```{r}
+gender_safety_mdl <- lm(injury_severity ~ gender + restraint_used + air_bag, df_clean, na.action = na.exclude)
+
+gender_safety_mdl
+summary(gender_safety_mdl)
+confint(gender_safety_mdl)
+```
+
+### Model 3: Gender Differences in the Protective Effect of Restraint Use
+
+This model tested whether the protective effect of seatbelt use differs by gender, while also accounting for airbag deployment. On average, male drivers without restraints had slightly higher injury severity than females (b = 0.05, p = .076), though this difference was not statistically significant. Seatbelt use remained a strong predictor of lower injury severity (b = −1.46, p \< .001), and airbag non-deployment was also associated with reduced severity (b = −1.39, p \< .001).
+
+The interaction between gender and restraint use was significant (b = −0.13, 95% CI \[−0.20, −0.06\], p \< .001), indicating that seatbelts provided a slightly stronger protective effect for males than for females. This suggests that while both genders benefit substantially from seatbelt use, the reduction in injury severity is somewhat greater among male drivers. The model explained 36% of the variance in injury severity (R² = .36), showing that most differences in crash outcomes are driven by safety equipment rather than gender alone.
+
+```{r}
+gender_diffs_mdl <- lm(injury_severity ~ gender * restraint_used + air_bag, data = df_clean, na.action = na.exclude)
+
+gender_diffs_mdl
+summary(gender_diffs_mdl)
+confint(gender_diffs_mdl)
+```
+
+### Model 4: Accounting for Vehicle Body Type
+
+This model added vehicle body type as a control variable to examine whether the relationship between gender and injury severity changes once differences in vehicle size and structure are accounted for. After including body type, gender was no longer a significant predictor of injury severity (b = 0.01, p = .34). This means that once you control for what kind of vehicle someone was driving, the small gender difference seen earlier disappears.
+
+As expected, seatbelt use (b = −1.53, p \< .001) and airbag non-deployment (b = −1.31, p \< .001) remained strong predictors of reduced injury severity. Vehicle type also played a meaningful role: drivers of medium or heavy trucks had the lowest average injury severity, while car, SUV, and van drivers experienced slightly higher injury levels. The model explained about 36.6% of the variance in injury severity (R² = .37), showing that differences in safety outcomes are better explained by vehicle type and safety device use rather than by gender.
+
+```{r}
+car_safety <- lm(injury_severity ~ gender + restraint_used + air_bag + body_type, data = df_clean)
+
+summary(car_safety)
+
+confint(car_safety)
+```
+
+### Model 5: Adjusting for Age-Related Vulnerability
+
+This model included age (modeled with natural splines), along with gender, seatbelt use, airbag deployment, and vehicle body type, to capture how these combined factors predict injury severity. Once age and vehicle type were added, gender again showed no significant effect on injury severity (b = 0.01, p = .34). This means that differences observed earlier between male and female drivers are fully explained by other factors, mainly safety equipment use, vehicle type, and age.
+
+Seatbelt use remained the strongest predictor (b = −1.58, p \< .001), followed by airbag deployment (b = −1.29, p \< .001). Drivers of larger vehicles such as medium or heavy trucks continued to show significantly lower injury severity than those in smaller vehicles, likely due to greater vehicle mass and protection during impact. Age was also a significant predictor (p \< .001), with injury severity increasing with age, especially among older adults.
+
+This model explained about 38.7% of the variance in injury severity (R² = .39), representing the best-fitting model overall. The findings suggest that injury risk is shaped more by safety behaviors, vehicle design, and age than by gender itself, supporting the idea that observed gender gaps in crash outcomes are largely contextual rather than biological.
+
+```{r}
+library(splines)
+
+fac_vars <- c("gender","restraint_used","air_bag","body_type")
+
+
+df_use <- df_clean %>%
+  filter(!is.na(age)) %>%           
+  drop_na(all_of(fac_vars)) %>%
+  droplevels()
+
+sapply(df_use[fac_vars], function(x) c(n_levels = nlevels(x), counts = paste(table(x), collapse=",")))
+
+age_mdl <- lm(injury_severity ~ gender + restraint_used + air_bag + body_type + ns(age, df = 4),
+             data = df_clean)
+
+age_mdl
+
+summary(age_mdl)
+
+confint(age_mdl)
+```
+
+### Model 6: Interaction Between Gender and Airbag Deployment
+
+This final model examined whether the effect of airbag deployment on injury severity differs by gender, while controlling for seatbelt use, vehicle type, and age. The overall model was highly significant (F(12, 45,759) = 2,422, p \< .001) and explained about 38.8% of the variance in injury severity, making it the strongest and most comprehensive model in the analysis.
+
+Results showed that gender interacted significantly with airbag deployment (b = 0.27, 95% CI \[0.22, 0.33\], p \< .001). Specifically, airbags were less protective for male drivers compared to females. When airbags did not deploy, male drivers had higher predicted injury severity scores than females, suggesting potential differences in crash conditions, seating position, or even how safety systems respond to body size and position.
+
+Outside of that interaction, seatbelt use remained the single strongest protective factor (b = −1.58, p \< .001), followed by airbag deployment (b = −1.48, p \< .001). Vehicle body type also mattered, drivers of larger vehicles like medium or heavy trucks had significantly lower injury severity, while car, SUV, and van drivers experienced somewhat higher injury levels. Age was another important predictor (p \< .001), with older drivers showing a steady increase in injury severity.
+
+```{r}
+gender_safety_int_mdl <- lm(injury_severity ~ gender * air_bag + restraint_used + body_type + ns(age, 4), data = df_clean)
+
+gender_safety_int_mdl
+
+summary(gender_safety_int_mdl)
+
+confint(gender_safety_int_mdl)
+```
+
+### Model 7: Interaction Between Gender and Seatbelt Use
+
+This model tested whether the protective effect of seatbelt use differs by gender, while controlling for airbag deployment, vehicle type, and age. The overall model was significant (F(12, 45,759) = 2,411, p \< .001) and explained about 38.7% of the variance in injury severity, similar to the previous airbag interaction model.
+
+Results showed a small but significant interaction between gender and seatbelt use (b = −0.08, 95% CI \[−0.15, −0.01\], p = .017). This indicates that seatbelts were slightly more protective for male drivers compared to female drivers. In other words, while seatbelt use greatly reduced injury severity for both groups, the reduction was marginally larger among men.
+
+Main effects remained consistent with earlier models: seatbelt use (b = −1.52, p \< .001) and airbag deployment (b = −1.29, p \< .001) were the strongest predictors of lower injury severity. Vehicle type and age were also significant, with older drivers and those in smaller vehicles experiencing higher severity on average.
+
+Together, these results suggest that seatbelts remain the most critical safety factor for all drivers, but small gender-based differences in how effectively they reduce injury severity may exist, potentially reflecting differences in body size, seating position, or how seatbelts fit across occupants.
+
+```{r}
+seatbelt_int_mdl <- lm(injury_severity ~ gender * restraint_used + air_bag + 
+                       body_type + ns(age, 4), data = df_clean)
+
+seatbelt_int_mdl
+
+summary(seatbelt_int_mdl)
+
+confint(seatbelt_int_mdl)
+```
+
+### Model 8: Interaction Between Gender, Restraint Use, and Airbag Deployment
+
+This final expanded model tested whether the combined effects of seatbelt use and airbag deployment on injury severity differ by gender, while also controlling for vehicle type and age. The overall model was highly significant (F(15, 45,756) = 2,215, p \< .001) and explained about 42% of the variance in injury severity (R² = .42), the highest explanatory power of all models tested.
+
+The three-way interaction between gender, seatbelt use, and airbag deployment was not statistically significant (b = 0.09, p = .19), meaning the combined protective effects of seatbelts and airbags operated similarly for male and female drivers. The two-way interaction between seatbelt use and airbag deployment, however, was highly significant (b = −1.59, p \< .001), confirming that injury severity was lowest when both restraints were used together, consistent with well-established crash safety findings.
+
+Main effects stayed strong across all predictors: seatbelt use (b = −1.03, p \< .001) and airbag deployment (b = −0.18, p = .002) were both associated with substantially reduced injury severity. Vehicle type and age also remained significant, with older occupants and those in smaller vehicles experiencing more severe injuries.
+
+In short, this model shows that the combination of seatbelts and airbags provides the greatest protection for all drivers, regardless of gender. While earlier models showed slight gender-based differences in how individual safety features perform, the full interaction model suggests that when both systems work together, protection is consistent across men and women.
+
+```{r}
+int_all_mdl <- lm(injury_severity ~ gender * restraint_used * air_bag + body_type + ns(age, 4),
+   data = df_clean)
+
+int_all_mdl
+summary(int_all_mdl)
+confint(int_all_mdl)
+```
+
+### Model 9: Ordered Logistical Regression (Robustness Check)
+
+To account for the fact that injury severity is an ordered scale rather than a truly continuous measure, I ran an ordered logistic regression using gender, seatbelt use, and airbag deployment as predictors.\
+
+Seatbelt use came out as the strongest protective factor (β = 1.86, t = 75.75, p \< .001), showing that drivers wearing seatbelts were much more likely to have less severe injuries.\
+
+Male drivers showed slightly lower odds of being in a higher injury severity category (β = -0.04, t = -2.19, p = .03), and crashes where airbags did not deploy were linked to lower injury severity (β = 0.60, t = 32.73, p \< .001).\
+
+Overall, the ordered logit results tell the same story as the linear regression: once seatbelt and airbag use are accounted for, gender differences in injury severity are small but statistically significant.
+
+```{r}
+library(MASS)
+ordered_model <- polr(as.factor(injury_severity_fac) ~ gender + restraint_used + air_bag, data = df_clean, Hess = TRUE)
+summary(ordered_model)
+```
+
+------------------------------------------------------------------------
+
+```{r}
+newdat <- expand.grid(
+  age = seq(min(df_clean$age, na.rm=TRUE), max(df_clean$age, na.rm=TRUE), length.out=200),
+  gender = "Female", restraint_used = "Used", air_bag = "Deployed", body_type = "Car"
+)
+pred <- predict(gender_safety_int_mdl, newdata = newdat, se.fit = TRUE)
+newdat$fit <- pred$fit
+newdat$lo  <- pred$fit - 1.96*pred$se.fit
+newdat$hi  <- pred$fit + 1.96*pred$se.fit
+
+ggplot(newdat, aes(age, fit)) +
+  geom_ribbon(aes(ymin = lo, ymax = hi), alpha = .15) +
+  geom_line(size = 1) +
+  labs(title = "Predicted Injury Severity by Age (holding other factors constant)",
+       x = "Age", y = "Predicted injury severity") +
+  theme_minimal()
+
+```
+
+## Conclusion
+
+Overall, my analysis showed that gender alone was not a strong or consistent predictor of injury severity once I accounted for key contextual factors like seatbelt use, airbag deployment, vehicle type, and age. In the early models, females appeared to have slightly higher injury severity on average, but those differences faded after adjusting for how men and women actually drive and the types of vehicles they drive.
+
+Seatbelt use and airbag deployment were by far the most important predictors of injury severity across every model. Both significantly reduced injury severity (around 1.3 to 1.6 points on average), and their effects were even stronger in smaller vehicles like passenger cars compared to trucks or SUVs. This makes sense, since larger vehicles already provide more structural protection in crashes.
+
+When I tested interactions, I found that seatbelts and airbags worked slightly differently by gender. For example, males showed a marginally stronger protective effect from seatbelt use, and they were more affected when airbags failed to deploy. This could reflect subtle differences in body size, seating position, or how safety systems engage during a crash but these effects were small compared to the overall impact of restraint use itself.
+
+So, in relation to my original hypothesis, the data partially supports it: there are some measurable gender differences in how effective safety mechanisms are, but they’re not as large or consistent as the literature sometimes suggests. Most of the observed disparities seem to come from vehicle choice, exposure, and usage patterns, not inherent biological vulnerability.
+
+That said, the results still highlight a valid concern; if women are more likely to drive smaller cars and safety systems are still optimized for the average male body, that combination can lead to worse outcomes. My findings reinforce why more gender-inclusive crash testing and design standards are still important, even if the differences are subtle at the population level.
+
+------------------------------------------------------------------------
+
+## References
+
+**Academic Sources**
+
+Bose, D., Segui-Gomez, M., & Crandell, J. R. (2011). Vulnerability of female drivers involved in motor vehicle crashes: An analysis of us population at risk. American Journal of Public Health, 101(12), 2368 - 2373. [doi:10.2105/AJPH.2011.300275](https://pmc.ncbi.nlm.nih.gov/articles/PMC3222446/)
+
+Linder, A., & Svensson, M. Y. (2019). Road safety: The average male as a norm in vehicle occupant crash safety assessment. *Interdisciplinary Science Reviews, 44*(2), 140–153. <https://doi.org/10.1080/03080188.2019.1603870>
+
+Sato, F., Brolin, K., Svensson, M., & Linder, A. (2020). Towards occupant protections for both men and women. In M. Di Nicolantonio, E. Rossi, & T. Alexander (Ed.), Advances in additive manufacturing, modeling systems and 3D prototyping. 975, pp. 603-615. Washington: Springer Nature Switzerland. [doi:10.1007/978-3-030-20216-3](https://link.springer.com/chapter/10.1007/978-3-030-20216-3_56)
+
+**Institutional / Government Sources**
+
+Insurance Institute for Highway Safety. (2023). Fatality facts: Males and females. IIHS. <https://www.iihs.org/topics/fatality-statistics/detail/males-and-females>
+
+Insurance Institute for Highway Safety. (2023). Seat belts. IIHS. <https://www.iihs.org/research-areas/seat-belts>
+
+National Highway Traffic Safety Administration. (2023). Fatality Analysis Reporting System (FARS), 2019–2021 \[Data set\]. U.S. Department of Transportation. <https://www.nhtsa.gov/research-data/fatality-analysis-reporting-system-fars>
